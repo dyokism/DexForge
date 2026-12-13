@@ -1,26 +1,49 @@
 #!/system/bin/sh
-# shellcheck disable=SC2034,SC3043,SC1091
+# shellcheck disable=SC3043,SC1091
 
-ui_print "- Target Architecture : $ARCH"
-ui_print "- Android SDK API Level: $API"
-
-# Android 10 (API 29) is the minimum baseline for modular ART runtime and profiles
-if [ "${API:-0}" -lt 29 ]; then
-    abort "! Unsupported Android version: API $API detected (Requires Android 10+ / API 29+)."
-fi
-
-if [ -f "$MODPATH/util.sh" ]; then
-    . "$MODPATH/util.sh"
+MODDIR="${MODPATH:-${0%/*}}"
+if [ -f "$MODDIR/scripts/common.sh" ]; then
+    . "$MODDIR/scripts/common.sh"
 else
-    abort "! Corrupted module package: util.sh is missing."
+    abort "! Corrupted package: scripts/common.sh missing."
 fi
 
-setup_persistent_storage
+run_customize() {
+    local api="${API:-0}"
+    [ "$api" -eq 0 ] 2>/dev/null && api=$(get_prop_clean ro.build.version.sdk)
+    case "$api" in ''|*[!0-9]*) api=0 ;; esac
 
-set_perm_recursive "$MODPATH" 0 0 0755 0644
-set_perm "$MODPATH/service.sh" 0 0 0755
-set_perm "$MODPATH/dexforge_daemon.sh" 0 0 0755
-set_perm "$MODPATH/uninstall.sh" 0 0 0755
-set_perm "$MODPATH/util.sh" 0 0 0644
+    if [ "$api" -lt 29 ]; then
+        abort "! Requires Android 10 (API 29) or higher (detected API $api)."
+    fi
 
-ui_print "- DexForge installation completed."
+    local mgr
+    mgr=$(detect_manager)
+    ui_print "- Root Manager : $mgr"
+    ui_print "- Android SDK  : API $api"
+
+    local resolved mask threads
+    resolved=$(resolve_cpu_profile "balanced")
+    mask="${resolved%% *}"
+    threads="${resolved#* }"
+    ui_print "- SoC Balanced : CPUs ${mask} (${threads} threads)"
+
+    ensure_storage
+    # Mountless module: skip overlayfs/Magic Mount overhead
+    touch "$MODPATH/skip_mount"
+
+    set_perm_recursive "$MODPATH" 0 0 0755 0644
+    set_perm_recursive "$MODPATH/scripts" 0 0 0755 0755
+    for s in service.sh boot-completed.sh action.sh uninstall.sh hotinstall.sh; do
+        [ -f "$MODPATH/$s" ] && set_perm "$MODPATH/$s" 0 0 0755
+    done
+
+    if [ "${KSU:-}" = "true" ]; then
+        export MODULE_HOT_INSTALL_REQUEST=true
+        export MODULE_HOT_RUN_SCRIPT=hotinstall.sh
+    fi
+
+    ui_print "- DexForge v4.0.0 ready. Open WebUI to configure or reboot."
+}
+
+run_customize
