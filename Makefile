@@ -1,6 +1,8 @@
-VERSION := $(shell grep -m1 '^version=' module/module.prop | cut -d= -f2- | tr -d '\r')
-MOD_ID  := $(shell grep -m1 '^id=' module/module.prop | cut -d= -f2- | tr -d '\r')
-ZIP_OUT := dist/DexForge-$(VERSION).zip
+VERSION     := $(shell grep -m1 '^version=' module/module.prop | cut -d= -f2- | tr -d '\r')
+MOD_ID      := $(shell grep -m1 '^id=' module/module.prop | cut -d= -f2- | tr -d '\r')
+ZIP_OUT     := dist/DexForge-$(VERSION).zip
+SKILLS_DIR  ?= ../.agents/skills
+VALIDATE_SH ?= $(SKILLS_DIR)/module-creator/scripts/validate.sh
 
 .PHONY: all webui lint validate zip clean
 
@@ -13,13 +15,13 @@ lint:
 	shellcheck -s sh -e SC1091,SC2034,SC2154 module/*.sh module/scripts/*.sh
 
 validate:
-	bash /home/kodyy/Projects/.agents/skills/module-creator/scripts/validate.sh module
+	@if [ -f "$(VALIDATE_SH)" ]; then bash "$(VALIDATE_SH)" module; else echo "skip: module-creator validate.sh not found"; fi
 
 zip: webui
 	mkdir -p dist
 	rm -f $(ZIP_OUT)
 	cd module && zip -r -9 ../$(ZIP_OUT) . -x '*.git*' '.DS_Store' '__MACOSX/*' 'update.json'
-	bash /home/kodyy/Projects/.agents/skills/module-creator/scripts/validate.sh $(ZIP_OUT)
+	@if [ -f "$(VALIDATE_SH)" ]; then bash "$(VALIDATE_SH)" "$(ZIP_OUT)"; fi
 
 clean:
 	rm -rf dist module/webroot .taste-skill
