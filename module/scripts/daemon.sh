@@ -6,6 +6,7 @@ MODDIR="${SCRIPT_DIR%/*}"
 . "$SCRIPT_DIR/common.sh"
 
 ensure_storage
+rm -f "${STATE_FILE}.tmp."* 2>/dev/null || true
 
 # Single-instance guard
 if is_pid_running "$DAEMON_PID_FILE" "daemon.sh"; then
@@ -14,9 +15,10 @@ fi
 printf '%s\n' "$$" > "$DAEMON_PID_FILE"
 chmod 0600 "$DAEMON_PID_FILE" 2>/dev/null || true
 
+DAEMON_LOCK_OWNED=0
 cleanup_daemon() {
     rm -f "$DAEMON_PID_FILE" /data/local/tmp/dexforge_d_* 2>/dev/null || true
-    rmdir "$LOCK_DIR" 2>/dev/null || true
+    [ "$DAEMON_LOCK_OWNED" = "1" ] && rmdir "$LOCK_DIR" 2>/dev/null || true
 }
 trap cleanup_daemon EXIT
 trap 'stop_dex2oat_workers; exit 143' INT TERM
@@ -80,6 +82,7 @@ run_idle_batch() {
 
     # Acquire mutex so daemon and manual trigger never collide
     mkdir "$LOCK_DIR" 2>/dev/null || return 0
+    DAEMON_LOCK_OWNED=1
 
     scan_queue "$queue_file" "$COMPILER_FILTER" "$TARGET_SCOPE" 1
     local total=0 l
@@ -93,6 +96,7 @@ run_idle_batch() {
             pm art cleanup >/dev/null 2>&1 || true
         fi
         rmdir "$LOCK_DIR" 2>/dev/null || true
+        DAEMON_LOCK_OWNED=0
         local cap
         cap=$(get_battery_capacity)
         load_runtime
@@ -158,6 +162,7 @@ run_idle_batch() {
 
     rm -f "$queue_file" 2>/dev/null || true
     rmdir "$LOCK_DIR" 2>/dev/null || true
+    DAEMON_LOCK_OWNED=0
 
     rem=$((total - done_cnt))
     [ "$rem" -lt 0 ] && rem=0

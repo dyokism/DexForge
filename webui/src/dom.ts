@@ -11,7 +11,7 @@ export function mountApp(root: HTMLElement): void {
       <div class="app-top-bar-inner">
         <h1>DexForge</h1>
         <div class="top-actions">
-          <span class="version-pill" id="header-badge">v4.0.0</span>
+          <span class="version-pill" id="header-badge">v4.0.1</span>
           <md-icon-button id="theme-btn" aria-label="Switch theme">${icon('themeAuto', 20)}</md-icon-button>
           <md-icon-button id="refresh-btn" aria-label="Refresh telemetry">${icon('refresh', 20)}</md-icon-button>
         </div>
@@ -195,10 +195,19 @@ function formatPreset(raw: string): string {
   return mask && threads ? `${mask} (${threads}T)` : raw;
 }
 
+let lastThemeIcon = '';
+let lastHeroIcon = '';
+
+function setIconIfChanged(el: HTMLElement | null, name: Parameters<typeof icon>[0], size: number, prev: string): string {
+  if (!el || prev === name) return prev;
+  el.innerHTML = icon(name, size);
+  return name;
+}
+
 export function patchDom(state: AppState): void {
   const themeBtn = document.getElementById('theme-btn');
   if (themeBtn) {
-    themeBtn.innerHTML = icon(themeIconName(state.themeMode), 20);
+    lastThemeIcon = setIconIfChanged(themeBtn, themeIconName(state.themeMode), 20, lastThemeIcon);
     themeBtn.setAttribute('aria-label', `Theme: ${state.themeMode}`);
   }
 
@@ -245,7 +254,7 @@ export function patchDom(state: AppState): void {
       heroBtn.className = 'btn btn-danger';
       heroBtn.dataset.action = 'stop-run';
     }
-    if (heroIcon) heroIcon.innerHTML = icon('stop', 18);
+    lastHeroIcon = setIconIfChanged(heroIcon, 'stop', 18, lastHeroIcon);
     setText('hero-primary-label', 'Stop batch');
   } else {
     const titleMap: Record<string, string> = {
@@ -261,7 +270,7 @@ export function patchDom(state: AppState): void {
       heroBtn.className = 'btn btn-primary';
       heroBtn.dataset.action = 'run-now';
     }
-    if (heroIcon) heroIcon.innerHTML = icon('play', 18);
+    lastHeroIcon = setIconIfChanged(heroIcon, 'play', 18, lastHeroIcon);
     setText('hero-primary-label', 'Run batch now');
   }
 

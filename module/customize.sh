@@ -43,7 +43,9 @@ run_customize() {
         export MODULE_HOT_RUN_SCRIPT=hotinstall.sh
     fi
 
-    ui_print "- DexForge v4.0.0 ready. Open WebUI to configure or reboot."
+    local ver
+    ver=$(grep -m1 '^version=' "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2- | tr -d '\r\n')
+    ui_print "- DexForge ${ver:-v4.0.1} ready. Open WebUI to configure or reboot."
 }
 
 run_customize

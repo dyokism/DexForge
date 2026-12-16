@@ -11,6 +11,7 @@ import {
   fetchStatus,
   getCachedBootState,
   runArtCleanup,
+  saveStatusCache,
   showToast,
   stopManualRun,
   triggerManualRun,
@@ -34,6 +35,7 @@ const state: AppState = {
 
 let bannerTimer = 0;
 let pollTimer = 0;
+let logsRefreshTimer = 0;
 
 function render(): void {
   patchDom(state);
@@ -79,8 +81,28 @@ function saveConfigPatch(patch: Partial<DexForgeConfig>): void {
   const base = currentConfig();
   if (!base || !state.status) return;
   const next: DexForgeConfig = { ...base, ...patch };
+  if (
+    next.autoEnabled === base.autoEnabled &&
+    next.cpuProfile === base.cpuProfile &&
+    next.compilerFilter === base.compilerFilter &&
+    next.targetScope === base.targetScope &&
+    next.minBattery === base.minBattery &&
+    next.maxTempC === base.maxTempC &&
+    next.batchSize === base.batchSize &&
+    next.autoCleanup === base.autoCleanup
+  ) {
+    return;
+  }
+  const presetMap: Record<CpuProfile, string> = {
+    eco: state.status.presetEco,
+    balanced: state.status.presetBalanced,
+    fast: state.status.presetFast,
+  };
+  const [optMask, optThreads] = (presetMap[next.cpuProfile] || '').split(' ');
   state.status = {
     ...state.status,
+    liveCpuSet: optMask || state.status.liveCpuSet,
+    liveThreads: optThreads || state.status.liveThreads,
     cfgAutoEnabled: next.autoEnabled,
     cfgCpuProfile: next.cpuProfile,
     cfgCompilerFilter: next.compilerFilter,
@@ -93,8 +115,14 @@ function saveConfigPatch(patch: Partial<DexForgeConfig>): void {
   render();
   enqueueConfigSave(
     next,
-    (synced) => {
-      state.status = synced;
+    (applied) => {
+      if (!state.status) return;
+      state.status = {
+        ...state.status,
+        liveCpuSet: applied.liveCpuSet,
+        liveThreads: applied.liveThreads,
+      };
+      saveStatusCache(state.status);
       render();
       showToast('Settings applied live');
     },
@@ -138,7 +166,18 @@ function bootstrap(): void {
 
   initPager(viewport, track, navBar, navIndicator, (page) => {
     state.activePage = page;
-    if (page === 'logs') void refreshAll(true);
+    window.clearTimeout(logsRefreshTimer);
+    if (page === 'logs') {
+      logsRefreshTimer = window.setTimeout(() => {
+        if (state.activePage !== 'logs') return;
+        void fetchLogs()
+          .then((logs) => {
+            state.logs = logs;
+            render();
+          })
+          .catch(() => undefined);
+      }, 360);
+    }
   });
 
   window.addEventListener(

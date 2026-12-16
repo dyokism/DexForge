@@ -5,33 +5,39 @@ SCRIPT_DIR="${0%/*}"
 MODDIR="${SCRIPT_DIR%/*}"
 . "$SCRIPT_DIR/common.sh"
 
-json_escape() {
-    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g'
+je_set() {
+    JE="$1"
+    case "$JE" in
+        *\"*|*\\*|*'	'*) JE=$(printf '%s' "$JE" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g') ;;
+    esac
 }
 
-read_prop_field() {
-    local key="$1" file="${MODDIR}/module.prop" line=""
+read_prop_fields() {
+    PROP_VER="v4.0.1"
+    PROP_VC="401"
+    local file="${MODDIR}/module.prop" line=""
     [ -f "$file" ] || return 0
     while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%"$CR_CHAR"}"
         case "$line" in
-            "${key}="*)
-                strip_ctrl "${line#*=}"
-                return 0
-                ;;
+            version=*) PROP_VER="${line#*=}" ;;
+            versionCode=*) PROP_VC="${line#*=}" ;;
         esac
     done < "$file"
+    [ -z "$PROP_VER" ] && PROP_VER="v4.0.1"
+    case "$PROP_VC" in ''|*[!0-9]*) PROP_VC="401" ;; esac
 }
 
 emit_status_json() {
     ensure_storage
     load_config
     load_runtime
+    resolve_resetprop 2>/dev/null || true
 
     local ver vc mgr model soc sdk android_rel
-    ver=$(read_prop_field "version")
-    vc=$(read_prop_field "versionCode")
-    [ -z "$ver" ] && ver="v4.0.0"
-    case "$vc" in ''|*[!0-9]*) vc="400" ;; esac
+    read_prop_fields
+    ver="$PROP_VER"
+    vc="$PROP_VC"
     mgr=$(detect_manager)
 
     model=$(get_prop_clean ro.product.model)
@@ -42,12 +48,12 @@ emit_status_json() {
     sdk=$(get_sdk_version)
     android_rel=$(get_prop_clean ro.build.version.release)
 
-    local live_cpuset live_threads resolved_eco resolved_bal resolved_fast
-    live_cpuset=$(strip_ctrl "$(resetprop_cmd dalvik.vm.background-dex2oat-cpu-set 2>/dev/null || get_prop_clean dalvik.vm.background-dex2oat-cpu-set)")
-    live_threads=$(strip_ctrl "$(resetprop_cmd dalvik.vm.background-dex2oat-threads 2>/dev/null || get_prop_clean dalvik.vm.background-dex2oat-threads)")
-    resolved_eco=$(resolve_cpu_profile "eco")
-    resolved_bal=$(resolve_cpu_profile "balanced")
-    resolved_fast=$(resolve_cpu_profile "fast")
+    local live_cpuset live_threads
+    live_cpuset=$(resetprop_cmd dalvik.vm.background-dex2oat-cpu-set 2>/dev/null || getprop dalvik.vm.background-dex2oat-cpu-set 2>/dev/null)
+    live_cpuset="${live_cpuset%"$CR_CHAR"}"
+    live_threads=$(resetprop_cmd dalvik.vm.background-dex2oat-threads 2>/dev/null || getprop dalvik.vm.background-dex2oat-threads 2>/dev/null)
+    live_threads="${live_threads%"$CR_CHAR"}"
+    resolve_all_cpu_presets
 
     local bat_cap bat_temp charging_bool="false" daemon_running="false" manual_running="false"
     bat_cap=$(get_battery_capacity)
@@ -68,51 +74,42 @@ emit_status_json() {
     case "$compiled_num" in ''|*[!0-9]*) compiled_num="0" ;; esac
     case "$queue_num" in ''|*[!0-9]*) queue_num="0" ;; esac
 
-    printf '{'
-    printf '"version":"%s",' "$(json_escape "$ver")"
-    printf '"versionCode":%s,' "$vc"
-    printf '"manager":"%s",' "$(json_escape "$mgr")"
-    printf '"deviceModel":"%s",' "$(json_escape "$model")"
-    printf '"soc":"%s",' "$(json_escape "$soc")"
-    printf '"sdk":%s,' "$sdk"
-    printf '"androidRelease":"%s",' "$(json_escape "$android_rel")"
-    printf '"daemonRunning":%s,' "$daemon_running"
-    printf '"manualRunning":%s,' "$manual_running"
-    printf '"liveCpuSet":"%s",' "$(json_escape "${live_cpuset:-default}")"
-    printf '"liveThreads":"%s",' "$(json_escape "${live_threads:-default}")"
-    printf '"presetEco":"%s",' "$(json_escape "$resolved_eco")"
-    printf '"presetBalanced":"%s",' "$(json_escape "$resolved_bal")"
-    printf '"presetFast":"%s",' "$(json_escape "$resolved_fast")"
-    printf '"batteryCapacity":%s,' "$bat_cap"
-    printf '"batteryTempDeciC":%s,' "$bat_temp"
-    printf '"charging":%s,' "$charging_bool"
-    printf '"freeDataMb":%s,' "$free_mb"
-    printf '"state":"%s",' "$(json_escape "$RT_STATE")"
-    printf '"detail":"%s",' "$(json_escape "$RT_DETAIL")"
-    printf '"currentPkg":"%s",' "$(json_escape "$RT_CURRENT_PKG")"
-    printf '"compiledSession":%s,' "$compiled_num"
-    printf '"queueRemaining":%s,' "$queue_num"
-    printf '"lastRun":"%s",' "$(json_escape "$RT_LAST_RUN")"
-    printf '"cfgAutoEnabled":%s,' "$AUTO_ENABLED"
-    printf '"cfgCpuProfile":"%s",' "$(json_escape "$CPU_PROFILE")"
-    printf '"cfgCompilerFilter":"%s",' "$(json_escape "$COMPILER_FILTER")"
-    printf '"cfgTargetScope":"%s",' "$(json_escape "$TARGET_SCOPE")"
-    printf '"cfgMinBattery":%s,' "$MIN_BATTERY"
-    printf '"cfgMaxTempC":%s,' "$MAX_TEMP_C"
-    printf '"cfgBatchSize":%s,' "$BATCH_SIZE"
-    printf '"cfgAutoCleanup":%s' "$AUTO_CLEANUP"
-    printf '}\n'
+    local JE="" e_ver e_mgr e_model e_soc e_rel e_lcpu e_lthr e_eco e_bal e_fast e_st e_det e_pkg e_last e_cpu e_flt e_scp
+    je_set "$ver"; e_ver="$JE"
+    je_set "$mgr"; e_mgr="$JE"
+    je_set "$model"; e_model="$JE"
+    je_set "$soc"; e_soc="$JE"
+    je_set "$android_rel"; e_rel="$JE"
+    je_set "${live_cpuset:-default}"; e_lcpu="$JE"
+    je_set "${live_threads:-default}"; e_lthr="$JE"
+    je_set "$PRESET_ECO"; e_eco="$JE"
+    je_set "$PRESET_BALANCED"; e_bal="$JE"
+    je_set "$PRESET_FAST"; e_fast="$JE"
+    je_set "$RT_STATE"; e_st="$JE"
+    je_set "$RT_DETAIL"; e_det="$JE"
+    je_set "$RT_CURRENT_PKG"; e_pkg="$JE"
+    je_set "$RT_LAST_RUN"; e_last="$JE"
+    je_set "$CPU_PROFILE"; e_cpu="$JE"
+    je_set "$COMPILER_FILTER"; e_flt="$JE"
+    je_set "$TARGET_SCOPE"; e_scp="$JE"
+
+    printf '{"version":"%s","versionCode":%s,"manager":"%s","deviceModel":"%s","soc":"%s","sdk":%s,"androidRelease":"%s","daemonRunning":%s,"manualRunning":%s,"liveCpuSet":"%s","liveThreads":"%s","presetEco":"%s","presetBalanced":"%s","presetFast":"%s","batteryCapacity":%s,"batteryTempDeciC":%s,"charging":%s,"freeDataMb":%s,"state":"%s","detail":"%s","currentPkg":"%s","compiledSession":%s,"queueRemaining":%s,"lastRun":"%s","cfgAutoEnabled":%s,"cfgCpuProfile":"%s","cfgCompilerFilter":"%s","cfgTargetScope":"%s","cfgMinBattery":%s,"cfgMaxTempC":%s,"cfgBatchSize":%s,"cfgAutoCleanup":%s}\n' \
+        "$e_ver" "$vc" "$e_mgr" "$e_model" "$e_soc" "$sdk" "$e_rel" \
+        "$daemon_running" "$manual_running" "$e_lcpu" "$e_lthr" \
+        "$e_eco" "$e_bal" "$e_fast" "$bat_cap" "$bat_temp" "$charging_bool" "$free_mb" \
+        "$e_st" "$e_det" "$e_pkg" "$compiled_num" "$queue_num" "$e_last" \
+        "$AUTO_ENABLED" "$e_cpu" "$e_flt" "$e_scp" \
+        "$MIN_BATTERY" "$MAX_TEMP_C" "$BATCH_SIZE" "$AUTO_CLEANUP"
 }
 
 run_manual_worker() {
     ensure_storage
     load_config
-    printf '%s\n' "$$" > "$MANUAL_PID_FILE"
-    chmod 0600 "$MANUAL_PID_FILE" 2>/dev/null || true
+    LOCK_OWNED=0
 
     cleanup_manual() {
         rm -f "$MANUAL_PID_FILE" /data/local/tmp/dexforge_m_* 2>/dev/null || true
-        rmdir "$LOCK_DIR" 2>/dev/null || true
+        [ "$LOCK_OWNED" = "1" ] && rmdir "$LOCK_DIR" 2>/dev/null || true
     }
     trap cleanup_manual EXIT
     trap 'stop_dex2oat_workers; exit 143' INT TERM
@@ -121,6 +118,10 @@ run_manual_worker() {
         log_warn "Manual run skipped: another compilation is already active."
         exit 0
     fi
+    LOCK_OWNED=1
+
+    printf '%s\n' "$$" > "$MANUAL_PID_FILE"
+    chmod 0600 "$MANUAL_PID_FILE" 2>/dev/null || true
 
     if ! check_disk_space_mb 1024; then
         load_runtime
@@ -215,6 +216,8 @@ run_manual_worker() {
     done < "$queue_file"
 
     rm -f "$queue_file" 2>/dev/null || true
+    # If stop-run already removed our PID file, exit cleanly without overwriting "Stopped by user"
+    [ -f "$MANUAL_PID_FILE" ] || exit 0
     local rem=$((total - done_cnt))
     [ "$rem" -lt 0 ] && rem=0
 
@@ -253,7 +256,10 @@ emit_monet_json() {
         [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
         *) seed="" ;;
     esac
-    printf '{"seed":"%s","style":"%s"}\n' "$(json_escape "$seed")" "$(json_escape "$style")"
+    local JE="" esc_seed esc_style
+    je_set "$seed"; esc_seed="$JE"
+    je_set "$style"; esc_style="$JE"
+    printf '{"seed":"%s","style":"%s"}\n' "$esc_seed" "$esc_style"
 }
 
 cmd="${1:-status}"
@@ -291,11 +297,14 @@ case "$cmd" in
         AUTO_CLEANUP="$new_clean"
         save_config
         # Apply background-dex2oat-* props live without reboot!
+        APPLIED_CPU_MASK=""
+        APPLIED_THREADS=""
         apply_art_props
         # Clear noprofile cache if user switched to full speed
         [ "$COMPILER_FILTER" = "speed" ] && rm -f "$SKIP_FILE" 2>/dev/null || true
         log_info "Config updated: auto=${AUTO_ENABLED} cpu=${CPU_PROFILE} filter=${COMPILER_FILTER} scope=${TARGET_SCOPE} bat>=${MIN_BATTERY}% temp<=${MAX_TEMP_C}C batch=${BATCH_SIZE}"
-        emit_status_json
+        printf '{"ok":true,"liveCpuSet":"%s","liveThreads":"%s"}\n' \
+            "${APPLIED_CPU_MASK:-default}" "${APPLIED_THREADS:-default}"
         ;;
     run-now)
         if is_pid_running "$MANUAL_PID_FILE" "dexforge-ctl.sh"; then
@@ -314,14 +323,20 @@ case "$cmd" in
         run_manual_worker
         ;;
     stop-run)
+        manual_was_running=0
         if is_pid_running "$MANUAL_PID_FILE" "dexforge-ctl.sh"; then
+            manual_was_running=1
             mpid=""
             IFS= read -r mpid < "$MANUAL_PID_FILE" 2>/dev/null || true
+            rm -f "$MANUAL_PID_FILE" 2>/dev/null || true
             [ -n "$mpid" ] && kill -TERM "$mpid" 2>/dev/null || true
+        else
+            rm -f "$MANUAL_PID_FILE" 2>/dev/null || true
         fi
         stop_dex2oat_workers
-        rm -f "$MANUAL_PID_FILE" 2>/dev/null || true
-        rmdir "$LOCK_DIR" 2>/dev/null || true
+        if [ "$manual_was_running" -eq 1 ] && ! is_pid_running "$DAEMON_PID_FILE" "daemon.sh"; then
+            rmdir "$LOCK_DIR" 2>/dev/null || true
+        fi
         load_runtime
         RT_STATE="idle"
         RT_DETAIL="Stopped by user"
@@ -336,7 +351,9 @@ case "$cmd" in
         if [ "$(get_sdk_version)" -ge 34 ]; then
             out=$(pm art cleanup 2>&1 | tr '\n' ' ' | sed 's/[[:space:]]*$//')
             log_info "Manual ART cleanup: ${out:-done}"
-            printf '{"ok":true,"message":"%s"}\n' "$(json_escape "${out:-ART cleanup complete}")"
+            JE=""
+            je_set "${out:-ART cleanup complete}"
+            printf '{"ok":true,"message":"%s"}\n' "$JE"
         else
             printf '{"ok":true,"message":"Profile cache cleared (pm art cleanup requires Android 14+)"}\n'
         fi

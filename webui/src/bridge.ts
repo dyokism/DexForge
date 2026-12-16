@@ -7,8 +7,8 @@ const STATUS_CACHE_KEY = 'dexforge_status_cache';
 const LOGS_CACHE_KEY = 'dexforge_logs_cache';
 
 const PREVIEW_STATUS: DexForgeStatus = {
-  version: 'v4.0.0',
-  versionCode: 400,
+  version: 'v4.0.1',
+  versionCode: 401,
   manager: 'KernelSU',
   deviceModel: 'SM-S911B',
   soc: 'SM8550',
@@ -50,6 +50,7 @@ let previewLogs = [
 
 let pendingCfg: DexForgeConfig | null = null;
 let cfgQueueRunning = false;
+let cfgSaveTimer = 0;
 
 export function getCachedBootState(): { status: DexForgeStatus | null; logs: string } {
   try {
@@ -64,7 +65,7 @@ export function getCachedBootState(): { status: DexForgeStatus | null; logs: str
   }
 }
 
-function saveStatusCache(status: DexForgeStatus): void {
+export function saveStatusCache(status: DexForgeStatus): void {
   try {
     localStorage.setItem(STATUS_CACHE_KEY, JSON.stringify(status));
   } catch {
@@ -107,7 +108,9 @@ export async function fetchStatus(): Promise<{ status: DexForgeStatus; preview: 
   return { status: parsed, preview: false };
 }
 
-export async function updateConfig(cfg: DexForgeConfig): Promise<DexForgeStatus> {
+export async function updateConfig(
+  cfg: DexForgeConfig,
+): Promise<{ liveCpuSet: string; liveThreads: string }> {
   if (!isManagerWebView()) {
     const presetMap = {
       eco: previewState.presetEco,
@@ -128,7 +131,7 @@ export async function updateConfig(cfg: DexForgeConfig): Promise<DexForgeStatus>
       cfgBatchSize: cfg.batchSize,
       cfgAutoCleanup: cfg.autoCleanup,
     };
-    return { ...previewState };
+    return { liveCpuSet: mask, liveThreads: threads };
   }
   const args = [
     'set-config',
@@ -144,34 +147,47 @@ export async function updateConfig(cfg: DexForgeConfig): Promise<DexForgeStatus>
     .map((v) => `"${String(v)}"`)
     .join(' ');
   const raw = await runCtl(args);
-  const parsed = JSON.parse(raw) as DexForgeStatus;
-  saveStatusCache(parsed);
-  return parsed;
+  const parsed = JSON.parse(raw) as {
+    ok?: boolean;
+    error?: string;
+    liveCpuSet?: string;
+    liveThreads?: string;
+  };
+  if (parsed.ok === false) throw new Error(parsed.error || 'Config save failed');
+  return {
+    liveCpuSet: parsed.liveCpuSet || 'default',
+    liveThreads: parsed.liveThreads || 'default',
+  };
 }
 
 export function enqueueConfigSave(
   cfg: DexForgeConfig,
-  onSynced: (status: DexForgeStatus) => void,
+  onSynced: (applied: { liveCpuSet: string; liveThreads: string }) => void,
   onError: (err: unknown) => void,
 ): void {
   pendingCfg = cfg;
   if (cfgQueueRunning) return;
-  cfgQueueRunning = true;
+  window.clearTimeout(cfgSaveTimer);
+  cfgSaveTimer = window.setTimeout(() => {
+    cfgSaveTimer = 0;
+    if (cfgQueueRunning || !pendingCfg) return;
+    cfgQueueRunning = true;
 
-  void (async () => {
-    try {
-      while (pendingCfg) {
-        const next = pendingCfg;
-        pendingCfg = null;
-        const synced = await updateConfig(next);
-        if (!pendingCfg) onSynced(synced);
+    void (async () => {
+      try {
+        while (pendingCfg) {
+          const next = pendingCfg;
+          pendingCfg = null;
+          const synced = await updateConfig(next);
+          if (!pendingCfg) onSynced(synced);
+        }
+      } catch (err) {
+        onError(err);
+      } finally {
+        cfgQueueRunning = false;
       }
-    } catch (err) {
-      onError(err);
-    } finally {
-      cfgQueueRunning = false;
-    }
-  })();
+    })();
+  }, 340);
 }
 
 export async function triggerManualRun(): Promise<DexForgeStatus> {

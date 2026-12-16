@@ -30,7 +30,7 @@ load_config
 load_runtime
 
 ver=$(grep -m1 '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2- | tr -d '\r\n')
-[ -z "$ver" ] && ver="v4.0.0"
+[ -z "$ver" ] && ver="v4.0.1"
 mgr=$(detect_manager)
 bat=$(get_battery_capacity)
 temp_d=$(get_battery_temp)

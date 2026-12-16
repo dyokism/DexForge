@@ -8,4 +8,5 @@ ensure_storage
 stop_daemon
 apply_art_props
 start_daemon
-log_info "hotinstall.sh: DexForge v4.0.0 activated rebootlessly."
+ver=$(grep -m1 '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2- | tr -d '\r\n')
+log_info "hotinstall.sh: DexForge ${ver:-v4.0.1} activated rebootlessly."

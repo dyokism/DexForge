@@ -1,7 +1,7 @@
 id=DexForge
 name=DexForge
-version=v4.0.0
-versionCode=400
+version=v4.0.1
+versionCode=401
 author=dyokism
 description=Hybrid ART background compilation engine with dynamic SoC CPU pinning and Material You 3 WebUI.
 updateJson=https://github.com/dyokism/DexForge/releases/latest/download/update.json

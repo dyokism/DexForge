@@ -16,6 +16,8 @@ MANUAL_PID_FILE="${PERSISTENT_DIR}/manual.pid"
 LOCK_DIR="${PERSISTENT_DIR}/run.lock"
 
 RESETPROP_BIN=""
+STORAGE_READY="0"
+CR_CHAR=$(printf '\r')
 
 # Config defaults
 AUTO_ENABLED="1"
@@ -40,24 +42,32 @@ RT_THREADS=""
 
 detect_manager() {
     if [ "${KSU:-}" = "true" ] || [ -x /data/adb/ksu/bin/ksud ]; then
-        printf '%s\n' "KernelSU"
+        echo "KernelSU"
     elif [ "${APATCH:-}" = "true" ] || [ -x /data/adb/ap/bin/apd ]; then
-        printf '%s\n' "APatch"
+        echo "APatch"
     elif [ -n "${MAGISK_VER_CODE:-}" ] || [ -n "${MAGISK_VER:-}" ] || [ -d /data/adb/magisk ]; then
-        printf '%s\n' "Magisk"
+        echo "Magisk"
     else
-        printf '%s\n' "Unknown"
+        echo "Unknown"
     fi
 }
 
 strip_ctrl() {
-    printf '%s' "$1" | tr -d '\r\n[:cntrl:]'
+    local val="${1%"$CR_CHAR"}"
+    case "$val" in
+        *[[:cntrl:]]*) printf '%s' "$val" | tr -d '\r\n[:cntrl:]' ;;
+        *) printf '%s' "$val" ;;
+    esac
 }
 
 get_prop_clean() {
     local val
     val=$(getprop "$1" 2>/dev/null)
-    strip_ctrl "$val"
+    val="${val%"$CR_CHAR"}"
+    case "$val" in
+        *[[:cntrl:]]*) printf '%s' "$val" | tr -d '\r\n[:cntrl:]' ;;
+        *) echo "$val" ;;
+    esac
 }
 
 get_sdk_version() {
@@ -66,7 +76,7 @@ get_sdk_version() {
     case "$sdk" in
         ''|*[!0-9]*) sdk="34" ;;
     esac
-    printf '%s\n' "$sdk"
+    echo "$sdk"
 }
 
 resolve_resetprop() {
@@ -105,6 +115,7 @@ resetprop_cmd() {
 }
 
 ensure_storage() {
+    [ "$STORAGE_READY" = "1" ] && return 0
     if [ ! -d "$PERSISTENT_DIR" ]; then
         mkdir -p "$PERSISTENT_DIR" 2>/dev/null
         chmod 0700 "$PERSISTENT_DIR" 2>/dev/null
@@ -117,15 +128,16 @@ ensure_storage() {
         fi
         rm -rf "$LEGACY_CONFIG_DIR" 2>/dev/null || true
     fi
+    STORAGE_READY="1"
 }
 
 get_uptime() {
     if [ -r /proc/uptime ]; then
         local up rest
         read -r up rest < /proc/uptime 2>/dev/null
-        printf '%ss' "${up%%.*}"
+        echo "${up%%.*}s"
     else
-        date "+%Y-%m-%d %H:%M:%S" 2>/dev/null || printf '0s'
+        date "+%Y-%m-%d %H:%M:%S" 2>/dev/null || echo '0s'
     fi
 }
 
@@ -134,13 +146,17 @@ get_boot_id() {
     if [ -r /proc/sys/kernel/random/boot_id ]; then
         read -r bid < /proc/sys/kernel/random/boot_id 2>/dev/null || bid=""
     fi
-    strip_ctrl "$bid"
+    bid="${bid%"$CR_CHAR"}"
+    echo "$bid"
 }
 
 rotate_log() {
     [ -f "$LOG_FILE" ] || return 0
     local sz tmp
-    sz=$(wc -c < "$LOG_FILE" 2>/dev/null | tr -d '[:space:]')
+    sz=$(wc -c < "$LOG_FILE" 2>/dev/null)
+    # shellcheck disable=SC2086
+    set -- $sz
+    sz="${1:-0}"
     case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
     if [ "$sz" -gt 262144 ]; then
         tmp="${LOG_FILE}.tmp.$$"
@@ -190,7 +206,10 @@ load_config() {
     [ -f "$CONFIG_FILE" ] || return 0
     local line
     while IFS= read -r line || [ -n "$line" ]; do
-        line=$(strip_ctrl "$line")
+        line="${line%"$CR_CHAR"}"
+        case "$line" in
+            *[[:cntrl:]]*) line=$(printf '%s' "$line" | tr -d '\r\n[:cntrl:]') ;;
+        esac
         case "$line" in
             AUTO_ENABLED=*)    AUTO_ENABLED="${line#*=}" ;;
             CPU_PROFILE=*)     CPU_PROFILE="${line#*=}" ;;
@@ -221,16 +240,10 @@ load_config() {
 save_config() {
     ensure_storage
     local tmp="${CONFIG_FILE}.tmp.$$"
-    {
-        printf 'AUTO_ENABLED=%s\n' "$AUTO_ENABLED"
-        printf 'CPU_PROFILE=%s\n' "$CPU_PROFILE"
-        printf 'COMPILER_FILTER=%s\n' "$COMPILER_FILTER"
-        printf 'TARGET_SCOPE=%s\n' "$TARGET_SCOPE"
-        printf 'MIN_BATTERY=%s\n' "$MIN_BATTERY"
-        printf 'MAX_TEMP_C=%s\n' "$MAX_TEMP_C"
-        printf 'BATCH_SIZE=%s\n' "$BATCH_SIZE"
-        printf 'AUTO_CLEANUP=%s\n' "$AUTO_CLEANUP"
-    } > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+    printf 'AUTO_ENABLED=%s\nCPU_PROFILE=%s\nCOMPILER_FILTER=%s\nTARGET_SCOPE=%s\nMIN_BATTERY=%s\nMAX_TEMP_C=%s\nBATCH_SIZE=%s\nAUTO_CLEANUP=%s\n' \
+        "$AUTO_ENABLED" "$CPU_PROFILE" "$COMPILER_FILTER" "$TARGET_SCOPE" \
+        "$MIN_BATTERY" "$MAX_TEMP_C" "$BATCH_SIZE" "$AUTO_CLEANUP" \
+        > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
     chmod 0600 "$tmp" 2>/dev/null || true
     mv -f "$tmp" "$CONFIG_FILE" 2>/dev/null
 }
@@ -248,7 +261,10 @@ load_runtime() {
     [ -f "$STATE_FILE" ] || return 0
     local line
     while IFS= read -r line || [ -n "$line" ]; do
-        line=$(strip_ctrl "$line")
+        line="${line%"$CR_CHAR"}"
+        case "$line" in
+            *[[:cntrl:]]*) line=$(printf '%s' "$line" | tr -d '\r\n[:cntrl:]') ;;
+        esac
         case "$line" in
             RT_BOOT_ID=*)          RT_BOOT_ID="${line#*=}" ;;
             RT_STATE=*)            RT_STATE="${line#*=}" ;;
@@ -278,17 +294,11 @@ save_runtime() {
     ensure_storage
     [ -n "$RT_BOOT_ID" ] || RT_BOOT_ID=$(get_boot_id)
     local tmp="${STATE_FILE}.tmp.$$"
-    {
-        printf 'RT_BOOT_ID=%s\n' "$(strip_ctrl "$RT_BOOT_ID")"
-        printf 'RT_STATE=%s\n' "$(strip_ctrl "$RT_STATE")"
-        printf 'RT_DETAIL=%s\n' "$(strip_ctrl "$RT_DETAIL")"
-        printf 'RT_CURRENT_PKG=%s\n' "$(strip_ctrl "$RT_CURRENT_PKG")"
-        printf 'RT_COMPILED_SESSION=%s\n' "$(strip_ctrl "$RT_COMPILED_SESSION")"
-        printf 'RT_QUEUE_REMAINING=%s\n' "$(strip_ctrl "$RT_QUEUE_REMAINING")"
-        printf 'RT_LAST_RUN=%s\n' "$(strip_ctrl "$RT_LAST_RUN")"
-        printf 'RT_CPU_MASK=%s\n' "$(strip_ctrl "$RT_CPU_MASK")"
-        printf 'RT_THREADS=%s\n' "$(strip_ctrl "$RT_THREADS")"
-    } > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+    printf 'RT_BOOT_ID=%s\nRT_STATE=%s\nRT_DETAIL=%s\nRT_CURRENT_PKG=%s\nRT_COMPILED_SESSION=%s\nRT_QUEUE_REMAINING=%s\nRT_LAST_RUN=%s\nRT_CPU_MASK=%s\nRT_THREADS=%s\n' \
+        "$RT_BOOT_ID" "$RT_STATE" "$RT_DETAIL" "$RT_CURRENT_PKG" \
+        "$RT_COMPILED_SESSION" "$RT_QUEUE_REMAINING" "$RT_LAST_RUN" \
+        "$RT_CPU_MASK" "$RT_THREADS" \
+        > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
     chmod 0600 "$tmp" 2>/dev/null || true
     mv -f "$tmp" "$STATE_FILE" 2>/dev/null
 }
@@ -336,8 +346,8 @@ update_card_description() {
     return 1
 }
 
-# Expand cpu list strings ("0-2", "0 1 2", "0,1,2", "0-2,4") into space-separated integers
-expand_cpu_list() {
+# Expand cpu list strings ("0-2", "0 1 2", "0,1,2", "0-2,4") into EXPANDED_CPUS
+expand_cpu_list_var() {
     local raw="$1"
     local out="" token start end curr old_ifs
     old_ifs="$IFS"
@@ -362,13 +372,31 @@ expand_cpu_list() {
         esac
     done
     IFS="$old_ifs"
-    printf '%s\n' "$out"
+    EXPANDED_CPUS="$out"
 }
 
-# Resolve cross-device DVFS topology and output "<comma_cpu_mask> <threads>"
-# Supports heterogeneous (4+4, 2+6, 1+3+4, 1+4+3) and homogeneous/All-Big SoCs
-resolve_cpu_profile() {
-    local profile="${1:-balanced}"
+expand_cpu_list() {
+    local EXPANDED_CPUS=""
+    expand_cpu_list_var "$1"
+    echo "$EXPANDED_CPUS"
+}
+
+format_cpu_preset() {
+    local selected="$1" max_threads="$2"
+    local mask="" count=0 c threads
+    for c in $selected; do
+        mask="${mask:+$mask,}$c"
+        count=$((count + 1))
+    done
+    threads="$count"
+    [ "$threads" -gt "$max_threads" ] && threads="$max_threads"
+    [ "$threads" -lt 2 ] && threads=2
+    [ "$threads" -gt "$count" ] && threads="$count"
+    CPU_PRESET_OUT="${mask} ${threads}"
+}
+
+# Resolve all 3 DVFS profiles (PRESET_ECO, PRESET_BALANCED, PRESET_FAST) in one sysfs pass
+resolve_all_cpu_presets() {
     local min_freq=999999999 max_freq=0 found=0
     local p rel freq cpus
 
@@ -387,13 +415,14 @@ resolve_cpu_profile() {
         [ "$freq" -gt "$max_freq" ] && max_freq="$freq"
     done
 
-    local all_cpus="" eco_cpus="" non_prime_cpus=""
+    local all_cpus="" eco_cpus="" non_prime_cpus="" EXPANDED_CPUS=""
     if [ "$found" -eq 1 ]; then
         for p in /sys/devices/system/cpu/cpufreq/policy[0-9]*; do
             [ -d "$p" ] || continue
             [ -r "$p/related_cpus" ] || continue
             read -r rel < "$p/related_cpus" 2>/dev/null || continue
-            cpus=$(expand_cpu_list "$rel")
+            expand_cpu_list_var "$rel"
+            cpus="$EXPANDED_CPUS"
             [ -n "$cpus" ] || continue
             freq=0
             if [ -r "$p/cpuinfo_max_freq" ]; then
@@ -409,7 +438,6 @@ resolve_cpu_profile() {
             fi
         done
     else
-        # Fallback when cpufreq sysfs is hidden (VMs/emulators/restricted kernels)
         local cdir cid
         for cdir in /sys/devices/system/cpu/cpu[0-9]*; do
             [ -d "$cdir" ] || continue
@@ -421,77 +449,55 @@ resolve_cpu_profile() {
 
     [ -z "$all_cpus" ] && all_cpus="0 1 2 3"
 
-    local total=0 c
-    for c in $all_cpus; do
-        total=$((total + 1))
-    done
-
-    local selected="" max_threads=4
+    local CPU_PRESET_OUT=""
     if [ "$found" -eq 1 ] && [ "$min_freq" -lt "$max_freq" ]; then
-        case "$profile" in
-            eco)
-                selected="${eco_cpus:-$all_cpus}"
-                max_threads=4
-                ;;
-            fast)
-                selected="$all_cpus"
-                max_threads=6
-                ;;
-            *)
-                selected="${non_prime_cpus:-${eco_cpus:-$all_cpus}}"
-                max_threads=4
-                ;;
-        esac
+        format_cpu_preset "${eco_cpus:-$all_cpus}" 4; PRESET_ECO="$CPU_PRESET_OUT"
+        format_cpu_preset "${non_prime_cpus:-${eco_cpus:-$all_cpus}}" 4; PRESET_BALANCED="$CPU_PRESET_OUT"
+        format_cpu_preset "$all_cpus" 6; PRESET_FAST="$CPU_PRESET_OUT"
     else
-        # Homogeneous / All-Big SoC: slice CPU count proportionally
-        local take="$total"
-        case "$profile" in
-            eco)
-                take=$((total / 2))
-                [ "$take" -lt 2 ] && take=2
-                max_threads=2
-                ;;
-            fast)
-                take="$total"
-                max_threads=6
-                ;;
-            *)
-                take=$(((total * 3) / 4))
-                [ "$take" -lt 2 ] && take=2
-                max_threads=4
-                ;;
-        esac
-        local idx=0
+        local total=0 c eco_take bal_take eco_sel="" bal_sel="" idx=0
         for c in $all_cpus; do
-            [ "$idx" -ge "$take" ] && break
-            selected="${selected:+$selected }$c"
+            total=$((total + 1))
+        done
+        eco_take=$((total / 2)); [ "$eco_take" -lt 2 ] && eco_take=2
+        bal_take=$(((total * 3) / 4)); [ "$bal_take" -lt 2 ] && bal_take=2
+        for c in $all_cpus; do
+            [ "$idx" -lt "$eco_take" ] && eco_sel="${eco_sel:+$eco_sel }$c"
+            [ "$idx" -lt "$bal_take" ] && bal_sel="${bal_sel:+$bal_sel }$c"
             idx=$((idx + 1))
         done
+        format_cpu_preset "$eco_sel" 2; PRESET_ECO="$CPU_PRESET_OUT"
+        format_cpu_preset "$bal_sel" 4; PRESET_BALANCED="$CPU_PRESET_OUT"
+        format_cpu_preset "$all_cpus" 6; PRESET_FAST="$CPU_PRESET_OUT"
     fi
+}
 
-    local mask="" count=0
-    for c in $selected; do
-        mask="${mask:+$mask,}$c"
-        count=$((count + 1))
-    done
-    local threads="$count"
-    [ "$threads" -gt "$max_threads" ] && threads="$max_threads"
-    [ "$threads" -lt 2 ] && threads=2
-    [ "$threads" -gt "$count" ] && threads="$count"
-
-    printf '%s %s\n' "$mask" "$threads"
+# Resolve cross-device DVFS topology and output "<comma_cpu_mask> <threads>"
+resolve_cpu_profile() {
+    local profile="${1:-balanced}"
+    resolve_all_cpu_presets
+    case "$profile" in
+        eco)  printf '%s\n' "$PRESET_ECO" ;;
+        fast) printf '%s\n' "$PRESET_FAST" ;;
+        *)    printf '%s\n' "$PRESET_BALANCED" ;;
+    esac
 }
 
 # Only tunes background-dex2oat-* so foreground installs and OTA boot dexopt stay fast
 apply_art_props() {
     load_config
+    resolve_resetprop 2>/dev/null || true
     local resolved mask threads cur_mask cur_threads
     resolved=$(resolve_cpu_profile "$CPU_PROFILE")
     mask="${resolved%% *}"
     threads="${resolved#* }"
+    APPLIED_CPU_MASK="$mask"
+    APPLIED_THREADS="$threads"
 
-    cur_mask=$(strip_ctrl "$(resetprop_cmd dalvik.vm.background-dex2oat-cpu-set 2>/dev/null || get_prop_clean dalvik.vm.background-dex2oat-cpu-set)")
-    cur_threads=$(strip_ctrl "$(resetprop_cmd dalvik.vm.background-dex2oat-threads 2>/dev/null || get_prop_clean dalvik.vm.background-dex2oat-threads)")
+    cur_mask=$(resetprop_cmd dalvik.vm.background-dex2oat-cpu-set 2>/dev/null || getprop dalvik.vm.background-dex2oat-cpu-set 2>/dev/null)
+    cur_mask="${cur_mask%"$CR_CHAR"}"
+    cur_threads=$(resetprop_cmd dalvik.vm.background-dex2oat-threads 2>/dev/null || getprop dalvik.vm.background-dex2oat-threads 2>/dev/null)
+    cur_threads="${cur_threads%"$CR_CHAR"}"
 
     if [ "$cur_mask" = "$mask" ] && [ "$cur_threads" = "$threads" ]; then
         load_runtime
@@ -522,7 +528,7 @@ get_battery_capacity() {
         fi
     done
     case "$cap" in ''|*[!0-9]*) cap=0 ;; esac
-    printf '%s\n' "$cap"
+    echo "$cap"
 }
 
 get_battery_temp() {
@@ -540,7 +546,7 @@ get_battery_temp() {
     elif [ "$temp" -gt 0 ] && [ "$temp" -lt 100 ]; then
         temp=$((temp * 10))
     fi
-    printf '%s\n' "$temp"
+    echo "$temp"
 }
 
 is_charging() {
